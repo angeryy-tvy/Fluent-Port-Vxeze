@@ -2340,8 +2340,17 @@ local Library = (function()
 			end
 			local like, likeIcon, likeText = pill(1, CARD_ICONS.heart)
 			local fav, favIcon, favText = pill(2, CARD_ICONS.star)
-			local del, _, delText = pill(3, CARD_ICONS.trash)
-			delText.Text = "Delete"
+			-- own cards: update / delete in the top bar
+			local ownBar = Frame({Parent = body, AnchorPoint = vector2(1, 0), Position = udim2(1, -32, 0, -4), Size = fn2(0, 28), AutomaticSize = x, fn17(6, nil, center3, horizontal)})
+			local function ownButton(order, icon, text)
+				local button = TextButton({Parent = ownBar, LayoutOrder = order, Size = fn2(0, 28), AutomaticSize = x, BackgroundTransparency = 0.9, fn12(), fn16(0, 12, 0, 10), fn17(5, nil, center3, horizontal)})
+				local holder = Frame({Parent = button, Size = fn2(14, 14), fn10(icon, 14)})
+				holder.LayoutOrder = 0
+				TextLabel({Parent = button, LayoutOrder = 1, Size = fn2(0, 28), AutomaticSize = x, FontFace = font2, TextSize = 12, Text = text})
+				return button
+			end
+			local upd = ownButton(1, "save", "Update")
+			local del = ownButton(2, CARD_ICONS.trash, "Delete")
 			local apply = TextButton({Parent = bar, LayoutOrder = 9, Size = fn2(110, 34), BackgroundTransparency = 0, fn12(11), fn14(tbl.g1, tbl.g2),
 				(TextLabel({Size = v, FontFace = font2, TextSize = 13.5, TextColor3 = tbl.dk, TextXAlignment = center}))})
 			local applyText = apply:FindFirstChildOfClass("TextLabel")
@@ -2385,6 +2394,7 @@ local Library = (function()
 				favIcon.ImageColor3 = it.fav and FAV_ON or tbl.wh
 				favText.Text = it.fav and "Saved" or "Favorite"
 				fav.Visible = cards.opts.Favorite ~= nil and not it.noFav
+				upd.Visible = it.own == true and cards.opts.Update ~= nil
 				del.Visible = it.own == true and cards.opts.Delete ~= nil
 				applyText.Text = it.applyText or cards.opts.ApplyText or "Apply"
 				apply.Visible = cards.opts.Apply ~= nil
@@ -2437,6 +2447,13 @@ local Library = (function()
 				local it = item()
 				if it then
 					cards:Toggle(it, "fav")
+				end
+			end)
+			fn25(upd, function()
+				local it = item()
+				if it then
+					view.Close()
+					fn22(cards.opts.Update, it)
 				end
 			end)
 			fn25(del, function()
@@ -6422,7 +6439,8 @@ local Library = (function()
 
 	-- Section:Cards(rows, emptyText, opts): config cards with like / favorite / apply inside the card.
 	-- Items: {id, title, author, description, tags, age, likes, uses, liked, fav, own, badge, image, color,
-	-- applyText, noLike, noFav}. opts: {Apply, Like, Favorite, Delete = function(item), ApplyText, Columns}.
+	-- applyText, noLike, noFav}. opts: {Apply, Like, Favorite, Update, Delete = function(item), ApplyText, Columns}.
+	-- Update / Delete show on items with own = true only (card corner and full view).
 	-- Columns > 1 lays the cards out in a grid (rows = visible grid rows); use it in a full-width section (side 4).
 	-- Like / Favorite flip item.liked / item.fav (likes +-1) at once, then call the callback; a callback
 	-- that returns false (or calls :Toggle again) undoes it. Tapping a card opens w:CardView on it.
@@ -6460,7 +6478,11 @@ local Library = (function()
 		local function paint(row, it)
 			row.title.Text = it.title or ""
 			row.desc.Text = it.description or ""
+			local canUpdate = it.own == true and cards.opts.Update ~= nil
+			local canDelete = it.own == true and cards.opts.Delete ~= nil
 			row.badge.Text = it.badge or ""
+			row.badge.Visible = not (canUpdate or canDelete)
+			row.update.Visible, row.delete.Visible = canUpdate, canDelete
 			local hasImage = (it.image or "") ~= ""
 			row.image.Image = it.image or ""
 			row.letter.Text = hasImage and "" or (it.title or "?"):sub(1, 1):upper()
@@ -6511,6 +6533,10 @@ local Library = (function()
 				(TextLabel({Size = v, FontFace = font2, TextSize = 12.5, TextColor3 = tbl.dk, TextXAlignment = center}))})
 			row.applyText = row.apply:FindFirstChildOfClass("TextLabel")
 			fn27(row.apply)
+			row.update = TextButton({Parent = row.r, AnchorPoint = vector2(1, 0), Position = udim2(1, -44, 0, 8), Size = fn2(30, 26), BackgroundTransparency = 0.88, fn12(9), fn10("save", 14)})
+			row.delete = TextButton({Parent = row.r, AnchorPoint = vector2(1, 0), Position = udim2(1, -10, 0, 8), Size = fn2(30, 26), BackgroundTransparency = 0.88, fn12(9), fn10(icons.trash, 14, color(255, 130, 140))})
+			fn27(row.update)
+			fn27(row.delete)
 			fn20(row.r, 0.93, 0.955)
 
 			fn25(row.r, function()
@@ -6534,6 +6560,16 @@ local Library = (function()
 			fn25(row.apply, function()
 				if row.it then
 					fn22(cards.opts.Apply, row.it)
+				end
+			end)
+			fn25(row.update, function()
+				if row.it then
+					fn22(cards.opts.Update, row.it)
+				end
+			end)
+			fn25(row.delete, function()
+				if row.it then
+					fn22(cards.opts.Delete, row.it)
 				end
 			end)
 			return row
