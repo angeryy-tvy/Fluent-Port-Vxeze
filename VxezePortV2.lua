@@ -6441,6 +6441,7 @@ local Library = (function()
 	-- Items: {id, title, author, description, tags, age, likes, uses, liked, fav, own, badge, image, color,
 	-- applyText, noLike, noFav}. opts: {Apply, Like, Favorite, Update, Delete = function(item), ApplyText, Columns}.
 	-- Update / Delete show on items with own = true only (card corner and full view).
+	-- opts.More() is called while the box is scrolled near its end (cards.AutoMore = true tells the hub).
 	-- Columns > 1 lays the cards out in a grid (rows = visible grid rows); use it in a full-width section (side 4).
 	-- Like / Favorite flip item.liked / item.fav (likes +-1) at once, then call the callback; a callback
 	-- that returns false (or calls :Toggle again) undoes it. Tapping a card opens w:CardView on it.
@@ -6466,7 +6467,14 @@ local Library = (function()
 		W.nest[scroll] = arg.t.top or arg.t
 		local empty = TextLabel({Parent = holder, Size = v, Text = emptyText or "Nothing here", TextSize = 12, TextTransparency = 0.45, TextXAlignment = center})
 
-		local cards = {items = {}, opts = opts or {}, rows = {}}
+		local cards = {items = {}, opts = opts or {}, rows = {}, AutoMore = true}
+
+		fn5(scroll:GetPropertyChangedSignal("CanvasPosition"), function()
+			local left = scroll.AbsoluteCanvasSize.Y - scroll.CanvasPosition.Y - scroll.AbsoluteWindowSize.Y
+			if cards.opts.More and scroll.CanvasPosition.Y > 0 and left < CARD_H * 1.5 then
+				fn22(cards.opts.More)
+			end
+		end)
 
 		local function pill(parent, order, icon)
 			local button = TextButton({Parent = parent, LayoutOrder = order, Size = fn2(0, 24), AutomaticSize = x, BackgroundTransparency = 0.9, fn12(), fn16(0, 7, 0, 7), fn17(4, nil, center3, horizontal)})
