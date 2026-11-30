@@ -8705,7 +8705,7 @@ local Library = (function()
 	-- proposes: nothing is set before the player presses Apply, and Check / Apply decide.
 	tbl6.Assistant = function(arg, w, opts)
 		opts = opts or {}
-		local LIMIT, MAX_ROWS, MAX_TEXT = 20, 30, 300
+		local LIMIT, MAX_ROWS, MAX_TEXT = 25, 30, 300
 		local words = {
 			en = {
 				hint = "Ask... (no passwords or keys)", send = "Send", goals = "Goals", thinking = "Answering...",
@@ -8745,6 +8745,7 @@ local Library = (function()
 		end
 		local panel, scroll, box, sendText, goalText, shownLang
 		local rows, order, busy, boot = {}, 0, false, nil
+		local history = {} -- the last turns, so a follow-up question makes sense
 
 		-- Roblox's own signal, so a panel made of hundreds of rows does not fill the hub's connection list.
 		local function tap(button, callback)
@@ -8821,6 +8822,7 @@ local Library = (function()
 		-- anchor: the row kept at the top of the view, for a moment after a row was added
 		local anchor
 		local addedAt = 0
+		local goalRow, greetRow -- the newest message with the goal buttons, the greeting
 		local function row(role)
 			order += 1
 			addedAt = os.clock()
@@ -8880,7 +8882,7 @@ local Library = (function()
 				if i > 10 then
 					break
 				end
-				local text = plain(type(entry) == "table" and entry.label or entry, 40)
+				local text = plain(type(entry) == "table" and entry.label or entry, 50)
 				pill(frame, text, i, function()
 					pick(entry, text)
 				end)
@@ -8944,7 +8946,7 @@ local Library = (function()
 					TextTruncate = atEnd, Text = valueText(state[action.id]) .. " → " .. valueText(action.value)})
 				entries[#entries + 1] = entry
 				if allowed then
-					if action.checked == true and not risky then
+					if action.checked == true and action.risk ~= "loss" then
 						picked[entry] = true
 					end
 					tap(button, function()
@@ -9031,7 +9033,7 @@ local Library = (function()
 			local waitBubble, waiting = row("assistant")
 			label(waitBubble, say("thinking"), 1, 0.45)
 			local okState, state = pcall(opts.GetState or function() end)
-			local body = {lang = code(), state = okState and state or nil}
+			local body = {lang = code(), state = okState and state or nil, history = #history > 0 and table.clone(history) or nil}
 			if goal then
 				body.goal = goal
 			else
@@ -9049,6 +9051,11 @@ local Library = (function()
 				if not data then
 					label((row("assistant")), say("failed", plain(tostring(err), 120)), 1)
 					return
+				end
+				history[#history + 1] = {role = "user", text = text}
+				history[#history + 1] = {role = "assistant", text = plain(data.reply, 400)}
+				while #history > 6 do
+					table.remove(history, 1)
 				end
 				reply(data)
 			end)
@@ -9069,7 +9076,9 @@ local Library = (function()
 					return
 				end
 				boot = data
-				local bubble = row("assistant")
+				local bubble
+				bubble, greetRow = row("assistant")
+				goalRow = greetRow
 				label(bubble, plain(data.greeting, 600), 1)
 				goalChips(bubble)
 			end)
@@ -9097,8 +9106,21 @@ local Library = (function()
 				if not boot then
 					return greet()
 				end
+				-- the goals are the newest message already: show them instead of repeating them
+				local last = rows[#rows]
+				if goalRow and goalRow.Parent and last == goalRow then
+					scroll.CanvasPosition = vector2(0, math.max(0, goalRow.AbsolutePosition.Y - scroll.AbsolutePosition.Y + scroll.CanvasPosition.Y - 4))
+					return
+				end
+				-- an older goals message moves down instead of piling up (the greeting stays)
+				local at = goalRow and goalRow ~= greetRow and table.find(rows, goalRow)
+				if at then
+					table.remove(rows, at):Destroy()
+				end
 				anchor = nil
-				goalChips((row("assistant")))
+				local bubble
+				bubble, goalRow = row("assistant")
+				goalChips(bubble)
 			end)
 			goals.AutomaticSize = Enum.AutomaticSize.None
 			goals.AnchorPoint, goals.Position, goals.Size = vector2(0, 0.5), udim2(0, 0, 0.5, 0), fn2(92, 38)
