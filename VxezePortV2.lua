@@ -8795,7 +8795,7 @@ local Library = (function()
 			local res = send({
 				Url = (opts.Endpoint or ""):gsub("/+$", "") .. path .. "?script=" .. HttpService:UrlEncode(opts.Script or "") .. "&lang=" .. code(),
 				Method = method,
-				Headers = {["Content-Type"] = "application/json", ["X-Global-Chat-Key"] = opts.ApiKey or ""},
+				Headers = {["Content-Type"] = "application/json", ["X-Global-Chat-Key"] = opts.ApiKey or "", ["X-Player-Id"] = tostring(localPlayer.UserId)},
 				Body = body and HttpService:JSONEncode(body) or nil,
 			})
 			local decoded, data = pcall(HttpService.JSONDecode, HttpService, type(res) == "table" and res.Body or "")
