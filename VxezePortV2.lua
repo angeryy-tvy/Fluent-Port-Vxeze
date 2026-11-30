@@ -3201,6 +3201,74 @@ local Library = (function()
 			return top
 		end
 
+		-- Pages of a tab made with w:Tab(name, icon, true): chips in the title row switch between full-size frames.
+		w.Page = function(arg3, top, name, title, frame, onShow)
+			if not top.pages then
+				top.pages = {}
+				top.bar = Frame({
+					Parent = v10,
+					AnchorPoint = v7,
+					Position = udim2(1, -18, 0, n + 7),
+					Size = fn2(0, 30),
+					AutomaticSize = x,
+					Visible = w.Cur == top,
+					BackgroundTransparency = 0.95,
+					fn12(),
+					fn13(0.88),
+					(fn16(3)),
+				})
+				top.hl = Frame({Parent = top.bar, Size = fn2(0, 24), BackgroundTransparency = 0.84, fn12()})
+				top.row = Frame({Parent = top.bar, Size = fn2(0, 24), AutomaticSize = x, ZIndex = 2, (fn17(4, nil, center3, horizontal))})
+				fn5(top.row:GetPropertyChangedSignal("AbsoluteSize"), function()
+					fn54(top, true)
+				end)
+			end
+
+			local page = {Name = name, fr = frame}
+			page.chip = TextButton({
+				Parent = top.row,
+				LayoutOrder = #top.pages + 1,
+				Size = fn2(0, 24),
+				AutomaticSize = x,
+				Text = name,
+				FontFace = font2,
+				TextSize = 12,
+				TextColor3 = tbl.wh,
+				TextTransparency = 0.5,
+				BackgroundTransparency = 1,
+				fn12(),
+				fn16(0, 12),
+			})
+			page.Show = function()
+				if top.on == page then
+					return
+				end
+				for _, other in ipairs(top.pages) do
+					other.fr.Visible = other == page
+					fn19(other.chip, {TextTransparency = other == page and 0 or 0.5}, 0.25)
+				end
+				top.on = page
+				top.Title = title
+				if w.Cur == top then
+					v28.Text = title
+				end
+				fn54(top)
+				fn22(onShow)
+			end
+			fn25(page.chip, page.Show)
+			top.pages[#top.pages + 1] = page
+
+			if #top.pages == 1 then
+				top.on = page
+				top.Title = title
+				page.chip.TextTransparency = 0
+			else
+				frame.Visible = false
+			end
+
+			return page
+		end
+
 		w.All = {}
 
 		local v39 = Frame({
@@ -8630,7 +8698,8 @@ local Library = (function()
 		return w.tabListeners
 	end
 
-	-- w:Assistant(opts) builds an "Assistant" tab (made on its first opening, no loop in the background).
+	-- w:Assistant(opts) builds an assistant (made on its first opening, no loop in the background): a page of the
+	-- tab named opts.Tab (the Global Chat tab), or a tab of its own when there is no such tab.
 	-- opts: Endpoint, ApiKey, Script; GetState() -> {id = value}; Check(id, value) -> ok, reason;
 	-- Apply({{id, value}, ...}) -> number changed, token; Undo(token) -> number changed. The server only
 	-- proposes: nothing is set before the player presses Apply, and Check / Apply decide.
@@ -8639,13 +8708,13 @@ local Library = (function()
 		local LIMIT, MAX_ROWS, MAX_TEXT = 20, 30, 300
 		local words = {
 			en = {
-				hint = "Ask the assistant... (no passwords or keys)", send = "Send", goals = "Goals", thinking = "Answering...",
+				hint = "Ask... (no passwords or keys)", send = "Send", goals = "Goals", thinking = "Answering...",
 				on = "On", off = "Off", apply = "Apply %d", applied = "Applied %d changes", none = "Nothing to apply",
 				undo = "Undo", undone = "Undone (%d settings)", failed = "The assistant is not available: %s", slow = "no answer",
 				noRequest = "this executor cannot send web requests", notHere = "Change it by hand", error = "Could not apply: %s",
 			},
 			vi = {
-				hint = "Hỏi trợ lý... (đừng nhập mật khẩu hay key)", send = "Gửi", goals = "Mục tiêu", thinking = "Đang trả lời...",
+				hint = "Hỏi... (đừng nhập mật khẩu, key)", send = "Gửi", goals = "Mục tiêu", thinking = "Đang trả lời...",
 				on = "Bật", off = "Tắt", apply = "Áp dụng %d mục", applied = "Đã áp dụng %d thay đổi", none = "Không có gì để áp dụng",
 				undo = "Hoàn tác", undone = "Đã hoàn tác (%d mục)", failed = "Trợ lý đang không dùng được: %s", slow = "không có phản hồi",
 				noRequest = "executor này không gửi được yêu cầu web", notHere = "Hãy tự đổi mục này", error = "Không áp dụng được: %s",
@@ -8659,8 +8728,21 @@ local Library = (function()
 			return select("#", ...) > 0 and text:format(...) or text
 		end
 
-		local tabObj = w:Tab(opts.Name or "Assistant", opts.Icon or "wand", true)
-		tabObj.Title = opts.Title or opts.Name or "Assistant"
+		local name = opts.Name or "Assistant"
+		local title = opts.Title or name
+		local tabObj, chatPanel, host, page
+		for _, tab in ipairs(w.Tabs) do
+			if opts.Tab and tab.Name == opts.Tab and tab.sc:IsA("Frame") then
+				tabObj, chatPanel = tab, tab.sc:FindFirstChildWhichIsA("Frame")
+			end
+		end
+		if chatPanel then
+			host = Frame({Parent = tabObj.sc, Size = v, Visible = false})
+		else
+			tabObj = w:Tab(name, opts.Icon or "wand", true)
+			tabObj.Title = title
+			host = tabObj.sc
+		end
 		local panel, scroll, box, sendText, goalText, shownLang
 		local rows, order, busy, boot = {}, 0, false, nil
 
@@ -8848,16 +8930,17 @@ local Library = (function()
 				local okCheck, allowed, reason = pcall(opts.Check or function() end, action.id, action.value)
 				allowed = okCheck and allowed == true
 				local entry = {id = action.id, value = action.value}
+				local valueW = type(action.value) == "boolean" and 88 or 190
 				local risky = action.risk == "spend" or action.risk == "loss"
 				local button = TextButton({Parent = box2, LayoutOrder = i, Size = udim2(1, 0, 0, 44), BackgroundTransparency = 0.94, fn12(10)})
 				entry.tick = Frame({Parent = button, AnchorPoint = vector2(0, 0.5), Position = udim2(0, 10, 0.5, 0), Size = fn2(20, 20), BackgroundTransparency = 0.88, fn12(6)})
 				entry.mark = fn10("check", 14)
 				entry.mark.Parent = entry.tick
-				TextLabel({Parent = button, Position = fn2(40, 4), Size = udim2(1, -140, 0, 20), FontFace = font2, TextSize = 12.5, TextTruncate = atEnd, Text = plain(action.label, 80)})
+				TextLabel({Parent = button, Position = fn2(40, 4), Size = udim2(1, -52 - valueW, 0, 20), FontFace = font2, TextSize = 12.5, TextTruncate = atEnd, Text = plain(action.label, 80)})
 				TextLabel({Parent = button, Position = fn2(40, 23), Size = udim2(1, -50, 0, 16), TextSize = 10.5, TextTruncate = atEnd,
 					TextTransparency = risky and 0.1 or 0.45, TextColor3 = risky and tbl.gold or tbl.tx,
 					Text = not allowed and plain(type(reason) == "string" and reason or say("notHere"), 80) or plain(risky and action.note or action.path, 90)})
-				TextLabel({Parent = button, AnchorPoint = v7, Position = udim2(1, -10, 0, 4), Size = fn2(88, 20), TextSize = 11, TextTransparency = 0.25, TextXAlignment = Enum.TextXAlignment.Right,
+				TextLabel({Parent = button, AnchorPoint = v7, Position = udim2(1, -10, 0, 4), Size = fn2(valueW, 20), TextSize = 11, TextTransparency = 0.25, TextXAlignment = Enum.TextXAlignment.Right,
 					TextTruncate = atEnd, Text = valueText(state[action.id]) .. " → " .. valueText(action.value)})
 				entries[#entries + 1] = entry
 				if allowed then
@@ -8999,7 +9082,7 @@ local Library = (function()
 		end
 
 		local function build()
-			panel = Frame({Parent = tabObj.sc, Size = v, fn16(2, 18, 4, 2)})
+			panel = Frame({Parent = host, Size = v, fn16(2, 18, 4, 2)})
 			panel:SetAttribute("NoTr", true)
 			scroll = ScrollingFrame({Parent = panel, Size = udim2(1, 0, 1, -50), ScrollBarThickness = 3, ScrollBarImageColor3 = tbl.wh, fn16(2, 10, 6, 0), fn17(8)})
 			-- the last question stays at the top of the view, its answer below it
@@ -9047,8 +9130,8 @@ local Library = (function()
 			greet()
 		end
 
-		table.insert(tbl6:TabHook(w), function(selected)
-			if selected ~= tabObj then
+		local function open()
+			if w.Cur ~= tabObj or page and tabObj.on ~= page then
 				return
 			end
 			if not panel then
@@ -9058,7 +9141,20 @@ local Library = (function()
 			if not boot then
 				greet()
 			end
-		end)
+		end
+
+		table.insert(tbl6:TabHook(w), open)
+		if chatPanel then
+			if not tabObj.pages then
+				w:Page(tabObj, tabObj.Name, tabObj.Title or tabObj.Name, chatPanel, function()
+					-- back on the chat: its tab listeners show what arrived meanwhile
+					for _, f in ipairs(w.tabListeners) do
+						task.spawn(f, w.Cur)
+					end
+				end)
+			end
+			page = w:Page(tabObj, name, title, host, open)
+		end
 
 		return {Tab = tabObj, Ask = function(_, text) return ask(text) end}
 	end
@@ -9278,7 +9374,7 @@ local Library = (function()
 		tabObj.Title = opts.Title or opts.Name or "Chat"
 
 		local function isShown()
-			return w.Cur == tabObj and w.open
+			return w.Cur == tabObj and w.open and (not tabObj.pages or tabObj.on == tabObj.pages[1])
 		end
 
 		table.insert(tabListeners, function(selected)
@@ -11629,6 +11725,9 @@ local Library = (function()
 		local function openPanel()
 			if not w.open then
 				w:Show(true)
+			end
+			if tabObj.pages then
+				tabObj.pages[1].Show()
 			end
 			if w.Cur == tabObj then
 				return
