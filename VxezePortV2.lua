@@ -1,6 +1,7 @@
 -- VxezePortV2: Vxeze Hub UI library (split out of Sae-VxezeV2.lua) with global chat.
 -- local Library = loadstring(game:HttpGet(".../VxezePortV2.lua"))()
 -- Window:GlobalChat({ Endpoint = ..., ApiKey = ... }) adds a Chat tab.
+-- Window:Assistant({ Endpoint = ..., ApiKey = ..., Script = ... }) adds an Assistant tab.
 local Library = (function()
 	local function fn(arg)
 		return game:GetService(arg)
@@ -5351,6 +5352,10 @@ local Library = (function()
 			return tbl6:GlobalChat(w, opts)
 		end
 
+		w.Assistant = function(arg3, opts)
+			return tbl6:Assistant(w, opts)
+		end
+
 		tbl6:Boot()
 		langWatch(v8)
 		langWatch(w.nt and w.nt.Parent)
@@ -8607,6 +8612,457 @@ local Library = (function()
 		return service
 	end
 
+	-- Tab-change hook: the hub's Select has no listeners, so wrap it once per window.
+	tbl6.TabHook = function(arg, w)
+		if not w.tabListeners then
+			w.tabListeners = {}
+			local baseSelect = w.Select
+			w.Select = function(arg3, cur)
+				local before = w.Cur
+				baseSelect(arg3, cur)
+				if w.Cur ~= before then
+					for _, f in ipairs(w.tabListeners) do
+						task.spawn(f, w.Cur)
+					end
+				end
+			end
+		end
+		return w.tabListeners
+	end
+
+	-- w:Assistant(opts) builds an "Assistant" tab (made on its first opening, no loop in the background).
+	-- opts: Endpoint, ApiKey, Script; GetState() -> {id = value}; Check(id, value) -> ok, reason;
+	-- Apply({{id, value}, ...}) -> number changed, token; Undo(token) -> number changed. The server only
+	-- proposes: nothing is set before the player presses Apply, and Check / Apply decide.
+	tbl6.Assistant = function(arg, w, opts)
+		opts = opts or {}
+		local LIMIT, MAX_ROWS, MAX_TEXT = 20, 30, 300
+		local words = {
+			en = {
+				hint = "Ask the assistant... (no passwords or keys)", send = "Send", goals = "Goals", thinking = "Answering...",
+				on = "On", off = "Off", apply = "Apply %d", applied = "Applied %d changes", none = "Nothing to apply",
+				undo = "Undo", undone = "Undone (%d settings)", failed = "The assistant is not available: %s", slow = "no answer",
+				noRequest = "this executor cannot send web requests", notHere = "Change it by hand", error = "Could not apply: %s",
+			},
+			vi = {
+				hint = "Hỏi trợ lý... (đừng nhập mật khẩu hay key)", send = "Gửi", goals = "Mục tiêu", thinking = "Đang trả lời...",
+				on = "Bật", off = "Tắt", apply = "Áp dụng %d mục", applied = "Đã áp dụng %d thay đổi", none = "Không có gì để áp dụng",
+				undo = "Hoàn tác", undone = "Đã hoàn tác (%d mục)", failed = "Trợ lý đang không dùng được: %s", slow = "không có phản hồi",
+				noRequest = "executor này không gửi được yêu cầu web", notHere = "Hãy tự đổi mục này", error = "Không áp dụng được: %s",
+			},
+		}
+		local function code()
+			return tbl6.Language() == "vi" and "vi" or "en"
+		end
+		local function say(key, ...)
+			local text = words[code()][key]
+			return select("#", ...) > 0 and text:format(...) or text
+		end
+
+		local tabObj = w:Tab(opts.Name or "Assistant", opts.Icon or "wand", true)
+		tabObj.Title = opts.Title or opts.Name or "Assistant"
+		local panel, scroll, box, sendText, goalText, shownLang
+		local rows, order, busy, boot = {}, 0, false, nil
+
+		-- Roblox's own signal, so a panel made of hundreds of rows does not fill the hub's connection list.
+		local function tap(button, callback)
+			button.Activated:Connect(function()
+				if fn24() then
+					callback()
+				end
+			end)
+		end
+
+		-- Runs job in its own thread and hands its results to done on Heartbeat: a thread that yielded in a
+		-- web request or in hub code may have lost the right to touch the interface on some executors.
+		local function run(job, done)
+			local slot = {}
+			task.spawn(function()
+				slot.out = table.pack(pcall(job))
+			end)
+			local started, conn = os.clock(), nil
+			conn = RunService.Heartbeat:Connect(function()
+				local alive = panel and panel.Parent
+				if alive and not slot.out and os.clock() - started < LIMIT then
+					return
+				end
+				conn:Disconnect()
+				if not alive then
+					return
+				end
+				local ok, err
+				if not slot.out then
+					ok, err = pcall(done, nil, say("slow"))
+				elseif slot.out[1] then
+					ok, err = pcall(done, table.unpack(slot.out, 2, slot.out.n))
+				else
+					ok, err = pcall(done, nil, tostring(slot.out[2]))
+				end
+				if not ok then
+					warn("[Vxeze] Assistant: " .. tostring(err))
+				end
+			end)
+		end
+
+		local function call(method, path, body)
+			local send = opts.Request or request or http_request or (syn and syn.request) or (http and http.request)
+			if not send then
+				return nil, say("noRequest")
+			end
+			local res = send({
+				Url = (opts.Endpoint or ""):gsub("/+$", "") .. path .. "?script=" .. HttpService:UrlEncode(opts.Script or "") .. "&lang=" .. code(),
+				Method = method,
+				Headers = {["Content-Type"] = "application/json", ["X-Global-Chat-Key"] = opts.ApiKey or ""},
+				Body = body and HttpService:JSONEncode(body) or nil,
+			})
+			local decoded, data = pcall(HttpService.JSONDecode, HttpService, type(res) == "table" and res.Body or "")
+			local status = type(res) == "table" and tonumber(res.StatusCode) or 0
+			if status < 200 or status >= 300 then
+				return nil, decoded and type(data) == "table" and type(data.error) == "string" and data.error or "HTTP " .. status
+			end
+			if not decoded or type(data) ~= "table" then
+				return nil, "HTTP " .. status
+			end
+			return data
+		end
+
+		-- Plain text from the server: bounded, never rich text.
+		local function plain(text, limit)
+			text = type(text) == "string" and text or ""
+			local ok, cut = pcall(utf8.offset, text, limit + 1)
+			if ok and cut then
+				text = text:sub(1, cut - 1) .. "..."
+			end
+			return text
+		end
+
+		-- anchor: the row kept at the top of the view, for a moment after a row was added
+		local anchor
+		local addedAt = 0
+		local function row(role)
+			order += 1
+			addedAt = os.clock()
+			local mine = role == "user"
+			local holder = Frame({Parent = scroll, LayoutOrder = order, Size = v5, AutomaticSize = y})
+			local bubble = Frame({
+				Parent = holder,
+				AnchorPoint = vector2(mine and 1 or 0, 0),
+				Position = udim2(mine and 1 or 0, 0, 0, 0),
+				Size = udim2(mine and 0.78 or 1, 0, 0, 0),
+				AutomaticSize = y,
+				BackgroundTransparency = mine and 0.8 or 0.95,
+				BackgroundColor3 = mine and tbl.a1 or tbl.wh,
+				fn12(12),
+				fn16(9, 12, 9, 12),
+				fn17(8),
+			})
+			rows[#rows + 1] = holder
+			while #rows > MAX_ROWS do
+				table.remove(rows, 1):Destroy()
+			end
+			if mine or not anchor or not anchor.Parent then
+				anchor = holder
+			end
+			return bubble, holder
+		end
+
+		local function label(parent, text, layout, dim)
+			return TextLabel({Parent = parent, LayoutOrder = layout or 0, Size = v5, AutomaticSize = y, TextSize = 13, TextWrapped = true,
+				TextTransparency = dim or 0, TextYAlignment = Enum.TextYAlignment.Top, Text = text})
+		end
+
+		local function pill(parent, text, layout, callback, strong)
+			local button = TextButton({Parent = parent, LayoutOrder = layout or 0, Size = fn2(0, 34), AutomaticSize = x, BackgroundTransparency = strong and 0.25 or 0.88,
+				BackgroundColor3 = strong and tbl.a1 or tbl.wh, fn12(11), fn16(0, 14)})
+			local caption = TextLabel({Parent = button, Size = fn2(0, 34), AutomaticSize = x, FontFace = font2, TextSize = 12.5, Text = text})
+			tap(button, callback)
+			return button, caption
+		end
+
+		local function wrapRow(parent, layout)
+			local frame = Frame({Parent = parent, LayoutOrder = layout, Size = v5, AutomaticSize = y, fn17(6, nil, nil, horizontal)})
+			pcall(function()
+				frame:FindFirstChildOfClass("UIListLayout").Wraps = true
+			end)
+			return frame
+		end
+
+		local ask
+
+		local function chips(parent, layout, list, pick)
+			if type(list) ~= "table" or #list == 0 then
+				return
+			end
+			local frame = wrapRow(parent, layout)
+			for i, entry in ipairs(list) do
+				if i > 10 then
+					break
+				end
+				local text = plain(type(entry) == "table" and entry.label or entry, 40)
+				pill(frame, text, i, function()
+					pick(entry, text)
+				end)
+			end
+		end
+
+		local function goalChips(parent)
+			chips(parent, 2, boot and boot.goals, function(entry, text)
+				ask(text, entry.id)
+			end)
+		end
+
+		local function valueText(value)
+			if type(value) == "boolean" then
+				return say(value and "on" or "off")
+			end
+			return value == nil and "?" or tostring(value)
+		end
+
+		-- The card with the proposed settings: tick, apply, undo.
+		local function actionCard(bubble, list)
+			local okState, state = pcall(opts.GetState or function() end)
+			state = okState and type(state) == "table" and state or {}
+			local picked, locked = {}, false
+			local bar, applyButton, applyText, undoButton, note
+			local entries = {}
+
+			local function refresh()
+				local count = 0
+				for _, entry in ipairs(entries) do
+					if picked[entry] then
+						count += 1
+					end
+					entry.mark.ImageTransparency = picked[entry] and 0 or 1
+					entry.tick.BackgroundTransparency = picked[entry] and 0.2 or 0.88
+					entry.tick.BackgroundColor3 = picked[entry] and tbl.a1 or tbl.wh
+				end
+				applyText.Text = count > 0 and say("apply", count) or say("none")
+				applyButton.BackgroundTransparency = count > 0 and not locked and 0.25 or 0.9
+			end
+
+			local box2 = Frame({Parent = bubble, LayoutOrder = 3, Size = v5, AutomaticSize = y, fn17(4)})
+			for i, action in ipairs(list) do
+				if i > 12 or type(action) ~= "table" or type(action.id) ~= "string" then
+					break
+				end
+				local okCheck, allowed, reason = pcall(opts.Check or function() end, action.id, action.value)
+				allowed = okCheck and allowed == true
+				local entry = {id = action.id, value = action.value}
+				local risky = action.risk == "spend" or action.risk == "loss"
+				local button = TextButton({Parent = box2, LayoutOrder = i, Size = udim2(1, 0, 0, 44), BackgroundTransparency = 0.94, fn12(10)})
+				entry.tick = Frame({Parent = button, AnchorPoint = vector2(0, 0.5), Position = udim2(0, 10, 0.5, 0), Size = fn2(20, 20), BackgroundTransparency = 0.88, fn12(6)})
+				entry.mark = fn10("check", 14)
+				entry.mark.Parent = entry.tick
+				TextLabel({Parent = button, Position = fn2(40, 4), Size = udim2(1, -140, 0, 20), FontFace = font2, TextSize = 12.5, TextTruncate = atEnd, Text = plain(action.label, 80)})
+				TextLabel({Parent = button, Position = fn2(40, 23), Size = udim2(1, -50, 0, 16), TextSize = 10.5, TextTruncate = atEnd,
+					TextTransparency = risky and 0.1 or 0.45, TextColor3 = risky and tbl.gold or tbl.tx,
+					Text = not allowed and plain(type(reason) == "string" and reason or say("notHere"), 80) or plain(risky and action.note or action.path, 90)})
+				TextLabel({Parent = button, AnchorPoint = v7, Position = udim2(1, -10, 0, 4), Size = fn2(88, 20), TextSize = 11, TextTransparency = 0.25, TextXAlignment = Enum.TextXAlignment.Right,
+					TextTruncate = atEnd, Text = valueText(state[action.id]) .. " → " .. valueText(action.value)})
+				entries[#entries + 1] = entry
+				if allowed then
+					if action.checked == true and not risky then
+						picked[entry] = true
+					end
+					tap(button, function()
+						if not locked then
+							picked[entry] = not picked[entry] or nil
+							refresh()
+						end
+					end)
+				end
+			end
+
+			bar = wrapRow(bubble, 4)
+			applyButton, applyText = pill(bar, "", 1, function()
+				local chosen = {}
+				for _, entry in ipairs(entries) do
+					if picked[entry] then
+						chosen[#chosen + 1] = {entry.id, entry.value}
+					end
+				end
+				if locked or #chosen == 0 then
+					return
+				end
+				locked = true
+				refresh()
+				run(function()
+					return opts.Apply(chosen)
+				end, function(count, token)
+					if type(count) ~= "number" then
+						locked = false
+						refresh()
+						note.Text = say("error", plain(tostring(token), 80))
+						note.Visible = true
+						return
+					end
+					applyButton.Visible = false
+					note.Text = say("applied", count)
+					note.Visible = true
+					if token == nil or not opts.Undo then
+						return
+					end
+					undoButton = pill(bar, say("undo"), 2, function()
+						undoButton.Visible = false
+						run(function()
+							return opts.Undo(token)
+						end, function(restored, why)
+							if type(restored) == "number" then
+								note.Text = say("undone", restored)
+							else
+								note.Text = say("error", plain(tostring(why), 80))
+								undoButton.Visible = true
+							end
+						end)
+					end)
+				end)
+			end, true)
+			note = label(bubble, "", 5, 0.3)
+			note.Visible = false
+			refresh()
+		end
+
+		local function reply(data)
+			local bubble = row("assistant")
+			label(bubble, plain(data.reply, 1500), 1)
+			if type(data.actions) == "table" and #data.actions > 0 then
+				actionCard(bubble, data.actions)
+			end
+			chips(bubble, 6, data.followups, function(_, text)
+				ask(text)
+			end)
+		end
+
+		local function setBusy(value)
+			busy = value
+			sendText.TextTransparency = value and 0.6 or 0
+		end
+
+		ask = function(text, goal)
+			text = plain(tostring(text or ""):match("^%s*(.-)%s*$"), MAX_TEXT - 3)
+			if busy or text == "" then
+				return false
+			end
+			setBusy(true)
+			label((row("user")), text)
+			local waitBubble, waiting = row("assistant")
+			label(waitBubble, say("thinking"), 1, 0.45)
+			local okState, state = pcall(opts.GetState or function() end)
+			local body = {lang = code(), state = okState and state or nil}
+			if goal then
+				body.goal = goal
+			else
+				body.question = text
+			end
+			run(function()
+				return call("POST", "/ask", body)
+			end, function(data, err)
+				setBusy(false)
+				local at = table.find(rows, waiting)
+				if at then
+					table.remove(rows, at)
+				end
+				waiting:Destroy()
+				if not data then
+					label((row("assistant")), say("failed", plain(tostring(err), 120)), 1)
+					return
+				end
+				reply(data)
+			end)
+			return true
+		end
+
+		local function greet()
+			if busy then
+				return
+			end
+			setBusy(true)
+			run(function()
+				return call("GET", "/bootstrap")
+			end, function(data, err)
+				setBusy(false)
+				if not data then
+					label((row("assistant")), say("failed", plain(tostring(err), 120)), 1)
+					return
+				end
+				boot = data
+				local bubble = row("assistant")
+				label(bubble, plain(data.greeting, 600), 1)
+				goalChips(bubble)
+			end)
+		end
+
+		local function submit()
+			if ask(box.Text) then
+				box.Text = ""
+			end
+		end
+
+		local function build()
+			panel = Frame({Parent = tabObj.sc, Size = v, fn16(2, 18, 4, 2)})
+			panel:SetAttribute("NoTr", true)
+			scroll = ScrollingFrame({Parent = panel, Size = udim2(1, 0, 1, -50), ScrollBarThickness = 3, ScrollBarImageColor3 = tbl.wh, fn16(2, 10, 6, 0), fn17(8)})
+			-- the last question stays at the top of the view, its answer below it
+			fn5(scroll:GetPropertyChangedSignal("AbsoluteCanvasSize"), function()
+				if anchor and anchor.Parent and os.clock() - addedAt < 0.5 then
+					scroll.CanvasPosition = vector2(0, math.max(0, anchor.AbsolutePosition.Y - scroll.AbsolutePosition.Y + scroll.CanvasPosition.Y - 4))
+				end
+			end)
+			local bar = Frame({Parent = panel, AnchorPoint = vector2(0, 1), Position = udim2(0, 0, 1, 0), Size = udim2(1, 0, 0, 42)})
+			local goals
+			goals, goalText = pill(bar, "", 1, function()
+				if not boot then
+					return greet()
+				end
+				anchor = nil
+				goalChips((row("assistant")))
+			end)
+			goals.AutomaticSize = Enum.AutomaticSize.None
+			goals.AnchorPoint, goals.Position, goals.Size = vector2(0, 0.5), udim2(0, 0, 0.5, 0), fn2(92, 38)
+			goalText.AutomaticSize, goalText.Size, goalText.TextXAlignment = Enum.AutomaticSize.None, v, center
+			box = TextBox({Parent = bar, AnchorPoint = vector2(0, 0.5), Position = udim2(0, 100, 0.5, 0), Size = udim2(1, -182, 0, 38), BackgroundTransparency = 0.75,
+				BackgroundColor3 = color(0, 0, 0), TextSize = 13, ClipsDescendants = true, fn12(11), fn13(0.87), fn16(0, 12)})
+			local sendButton
+			sendButton, sendText = pill(bar, "", 3, submit, true)
+			sendButton.AutomaticSize = Enum.AutomaticSize.None
+			sendButton.AnchorPoint, sendButton.Position, sendButton.Size = v4, udim2(1, 0, 0.5, 0), fn2(74, 38)
+			sendText.AutomaticSize, sendText.Size, sendText.TextXAlignment = Enum.AutomaticSize.None, v, center
+			fn5(box.FocusLost, function(enter)
+				if enter then
+					submit()
+				end
+			end)
+		end
+
+		local function relabel()
+			local now = code()
+			if shownLang == now then
+				return
+			end
+			shownLang = now
+			box.PlaceholderText = say("hint")
+			sendText.Text = say("send")
+			goalText.Text = say("goals")
+			boot = nil
+			greet()
+		end
+
+		table.insert(tbl6:TabHook(w), function(selected)
+			if selected ~= tabObj then
+				return
+			end
+			if not panel then
+				build()
+			end
+			relabel()
+			if not boot then
+				greet()
+			end
+		end)
+
+		return {Tab = tabObj, Ask = function(_, text) return ask(text) end}
+	end
+
 	-- w:GlobalChat(opts) builds a "Chat" tab. opts.Service (NullUI-shaped) or
 	-- opts.Endpoint + opts.ApiKey for the Fluent relay.
 	tbl6.GlobalChat = function(arg, w, opts)
@@ -8816,21 +9272,7 @@ local Library = (function()
 			end,
 		}
 
-		-- Tab-change hook: the hub's Select has no listeners, so wrap it once per window.
-		if not w.tabListeners then
-			w.tabListeners = {}
-			local baseSelect = w.Select
-			w.Select = function(arg3, cur)
-				local before = w.Cur
-				baseSelect(arg3, cur)
-				if w.Cur ~= before then
-					for _, f in ipairs(w.tabListeners) do
-						task.spawn(f, w.Cur)
-					end
-				end
-			end
-		end
-		local tabListeners = w.tabListeners
+		local tabListeners = tbl6:TabHook(w)
 
 		local tabObj = w:Tab(opts.Name or "Chat", ResolveIcon(opts.Icon or "messages-square"), true)
 		tabObj.Title = opts.Title or opts.Name or "Chat"
