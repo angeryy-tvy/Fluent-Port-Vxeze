@@ -8491,6 +8491,15 @@ local Library = (function()
 			local ok, info = pcall(MarketplaceService.GetProductInfo, MarketplaceService, game.PlaceId)
 			gameName = ok and info.Name or "Unknown game"
 		end
+		local scriptSlug = type(config.Script) == "string" and config.Script:gsub("^%s+", ""):gsub("%s+$", "") or ""
+		if scriptSlug == "" and type(gameName) == "string" and gameName ~= "" then
+			local lowerGame = string.lower(gameName)
+			if string.find(lowerGame, "snipe for animals", 1, true) then
+				scriptSlug = "snipe-for-animals"
+			elseif string.find(lowerGame, "steal an egg", 1, true) then
+				scriptSlug = "steal-an-egg-v2"
+			end
+		end
 		local avatarUrl = "https://www.roblox.com/headshot-thumbnail/image?userId=" .. playerId .. "&width=150&height=150&format=png"
 
 		local function idFor(id)
@@ -8501,13 +8510,17 @@ local Library = (function()
 		local fetchVersion = 0
 
 		local function call(method, path, body, query)
+			local headers = {
+				["Content-Type"] = "application/json", ["X-Global-Chat-Key"] = config.ApiKey,
+				["Cache-Control"] = "no-cache, no-store", Pragma = "no-cache",
+			}
+			if scriptSlug ~= "" then
+				headers["X-Global-Chat-Script"] = scriptSlug
+			end
 			local ok, res = pcall(httpRequest, {
 				Url = endpoint .. (path or "") .. (query or ""),
 				Method = method,
-				Headers = {
-					["Content-Type"] = "application/json", ["X-Global-Chat-Key"] = config.ApiKey,
-					["Cache-Control"] = "no-cache, no-store", Pragma = "no-cache",
-				},
+				Headers = headers,
 				Body = body and HttpService:JSONEncode(body) or nil,
 			})
 			if not ok or type(res) ~= "table" then
@@ -8554,6 +8567,11 @@ local Library = (function()
 				.. "&_poll=" .. tostring(os.time()) .. "-" .. tostring(version)
 			if sinceId and sinceId > 0 then
 				query = query .. "&after=" .. tostring(sinceId)
+			end
+			if scriptSlug ~= "" then
+				query = query .. "&script=" .. HttpService:UrlEncode(scriptSlug)
+			elseif type(gameName) == "string" and gameName ~= "" then
+				query = query .. "&game=" .. HttpService:UrlEncode(gameName)
 			end
 			local data, err = call("GET", nil, nil, query)
 			if not data then
@@ -8627,7 +8645,13 @@ local Library = (function()
 		end
 
 		function service:GetMailbox()
-			local data, err = call("GET", "/mailbox")
+			local query = nil
+			if scriptSlug ~= "" then
+				query = "?script=" .. HttpService:UrlEncode(scriptSlug)
+			elseif type(gameName) == "string" and gameName ~= "" then
+				query = "?game=" .. HttpService:UrlEncode(gameName)
+			end
+			local data, err = call("GET", "/mailbox", nil, query)
 			if not data then
 				return nil, err
 			end
@@ -9196,6 +9220,7 @@ local Library = (function()
 				Endpoint = opts.Endpoint,
 				ApiKey = opts.ApiKey,
 				GameName = opts.GameName,
+				Script = opts.Script,
 				MaxMessages = opts.MaxMessages,
 			})
 		end
